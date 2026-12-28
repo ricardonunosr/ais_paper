@@ -6,4 +6,15 @@ results/
 *.nsys-rep
 *.qdrep
 .ipynb_checkpoints/
+paper/build/
 PLAN.md
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+paper/*Notes.bib
+paper/main.pdf
