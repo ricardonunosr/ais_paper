@@ -29,6 +29,37 @@
 
 \section{Methodology}
 
+Firstly, we have divided our training pipeline into 4 optimization levels, from L0 to L3. Table~\ref{tab:levels}
+shows the difference between each level; each level builds on top of the previous, so its changes are cumulative.
+
+\begin{table}[t]
+\caption{\label{tab:levels}Training pipeline optimization levels. Each level keeps all changes of the previous one. NHWC denotes the channels\_last memory layout; NCHW is PyTorch's default layout.}
+\footnotesize
+\begin{ruledtabular}
+\begin{tabular}{lllll}
+Level & Data & Precision & Host syncs & Compile\\ \hline
+L0 & CPU, per image & fp32, NCHW & per step & no\\
+L1 & CPU, per image & AMP bf16, NHWC & per epoch & no\\
+L2 & GPU, per batch & AMP bf16, NHWC & per epoch & no\\
+L3 & GPU, per batch & AMP bf16, NHWC & per epoch & yes\\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+We have 4 dimensions to change during the pipeline optimization. First is the ``Data'', this is
+how we are loading the dataset for the model to train.
+L0/L1 loads the data into the CPU, where 4 worker processes apply some typical transforms (random crop and horizontal flip) to each image, and then copies each batch into the GPU.
+L2/L3 load the whole dataset into the GPU once at the start, and the transformations are also done in the GPU, on the whole batch at once, so no data is copied from the CPU during training.
+
+Regarding the ``Precision'' dimension, here we are changing the numeric type of the computations done in the network during training.
+L0 uses fp32 (32-bit floating point).
+L1 uses autocast, PyTorch's automatic mixed precision (AMP): it uses bf16 for convolutions, matrix multiplications, etc.\
+and fp32 for softmax, losses, etc., while the weights are kept in fp32~\cite{pytorch_amp,micikevicius2018mixed}. L1 also enables channels\_last, where we change the memory layout of the data to the format preferred by the GPU's convolution kernels~\cite{pytorch_channels_last}.
+
+The third dimension to change in the pipeline is ``Host Syncs'': points where the CPU must wait for all queued GPU work to finish before it can read a value from the GPU (e.g.\ \texttt{.item()}), leaving the GPU idle. L0 syncs at every step to log the loss and accuracy; L1--L3 keep these values on the GPU and read them once per epoch.
+
+Lastly, we have the ``Compile'' dimension (L3 only), which captures the forward and backward graphs of the network and fuses many small operations into fewer, more efficient GPU kernels, reducing kernel launches and memory traffic~\cite{ansel2024pytorch}.
+
 \section{Results and Discussion}
 
 \section{Conclusions and Future Work}
