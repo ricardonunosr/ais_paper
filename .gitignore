@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.egg-info/
+data/
+results/
+*.nsys-rep
+*.qdrep
+.ipynb_checkpoints/
+PLAN.md
