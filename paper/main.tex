@@ -60,6 +60,34 @@ The third dimension to change in the pipeline is ``Host Syncs'': points where th
 
 Lastly, we have the ``Compile'' dimension (L3 only), which captures the forward and backward graphs of the network and fuses many small operations into fewer, more efficient GPU kernels, reducing kernel launches and memory traffic~\cite{ansel2024pytorch}.
 
+Regarding the methods for testing dynamic pruning we have the following:
+\begin{itemize}
+  \item \texttt{full}: full data (baseline)
+  \item \texttt{infobatch}: faithful port of the official algorithm.
+    We tested \(r \in \{0.3, 0.5, 0.7\}\) on CIFAR-10, with \(\delta = 0.875\).
+    Here, \(r\) controls the fraction of below-average-loss samples dropped during a pruning epoch.
+  \item \texttt{random}: random dynamic pruning, prune fraction matched to InfoBatch's number of samples
+  \item \texttt{full with fewer epochs}: training for fewer epochs to match the InfoBatch number of samples
+  \item \texttt{classaware}: A variant of InfoBatch tested on CIFAR-10-LT that uses the mean loss per class instead of the global mean loss.
+\end{itemize}
+
+For each run we collected some metrics that are the essential part
+of the work. These metrics were taken per epoch on each level of optimization and method.
+\begin{itemize}
+  \item Samples forwarded (theoretical cost), steps
+  \item Train wall-clock (CUDA-synchronized), eval time, pruning/planning overhead, data-wait time
+  \item GPU energy (NVML power readings sampled at 10 Hz), SM clock, temperature
+  \item Test top-1, per-class accuracy, worst-class accuracy
+  \item Per-sample prune counts and final per-sample loss (for complexity analysis)
+\end{itemize}
+
+These tests were done on a laptop with an NVIDIA RTX PRO 1000 Blackwell Laptop GPU
+with 8GB of VRAM running under WSL2. For reliability purposes we made sure that the laptop plugged in, Windows power mode "Best Performance",
+During the development there was an issue with using this kind of compute platform, mainly because
+of built-in firmware of the laptops. We would start training and after ~2 epochs
+we would hit the thermal limit and Windows would underclock the GPU. To have a fairer
+comparison we capped the clock speed at 1800MHz to never reach the thermal limit.
+
 \section{Results and Discussion}
 
 \section{Conclusions and Future Work}
