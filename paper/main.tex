@@ -89,6 +89,50 @@ we would hit the thermal limit and Windows would underclock the GPU. To have a f
 comparison we capped the clock speed at 1800MHz to never reach the thermal limit.
 
 \section{Results and Discussion}
+Starting by answering the RQ1, and we have a therotical limit associated with the percentage
+of samples that were pruned, at r=0.5 training processed about 36\% fewer samples. With 36\% fewer samples in theory we should have
+36\% less computations translating to 36\% saving in Training Time and 36\% of less energy spent for training.
+Figure 1 demonstrates that the assumption does not hold in every optimization level when using Info Batch official code (CPU Scores, variable batch).
+This is due to mainly variability in batches, because InfoBatch will keep a different
+number of samples per epoch, this number could be not divisible from the number of batch, use the Table 2 for an example. 
+This is why we see a greater increase when adding fixed batching. Also there is some performance to be gain when
+moving the score code to be on GPU side so there is no need for the GPU to wait on CPU Python code to be finished.
+We can also see in Figure 4 that using fixed batch size brings a much more consistent timer per epoch when comparing with the
+Original Code of InfoBatch. Regarding footprint in Figure 5, we can also again that the Oficial Code in terms of Energy and Water does 
+not reach the therotical limit but when using the fixed batch size version we reach it. Fixed batch version save an extra 557m3 and 59t of CO2, about 45\% more savings.
+These are hypotethical projections for 1,287 MWh Training Run(estimate training of GPT3, REFERENCE MISSING) in a U.S-avarege data center.
+
+Regarding RQ2 we got a bit of a surprise, looking at Figure 2 we can see that Info Batch with r=0.5
+took ~255s with an accuracy ~93.68\%, but when comparing against our simpler baseline random pruning, it got the same 
+results in the test accuracy. This result should be taken with a caution because its only a dataset, but implies that not always
+we can get better results than simpler methods.
+
+For our novel RQ4 and RQ3, in Figure 3 we can see that the number of samples
+per class pruned is a linear relationship with the density of that class. In this research question we would like to remove
+classes mantaining the class distributions, in hoping it would balance more the accuracy in all the classes. 
+Suprisngly comparing our Class-aware Info Batch version against Original we still did not achieve this. 
+This might be because in our Class-aware version we are removing more samples of the less frequent classes and the "Expectation Rescaling" does not
+compensate enough for the lack of the samples of the minority classes.
+
+
+\begin{table*}[t]
+  \caption{Example of variable and fixed batching with a batch size of 128.
+    InfoBatch keeps a different number of samples in each epoch.}
+  \label{tab:batching-example}
+  \begin{ruledtabular}
+    \begin{tabular}{ccll}
+      Epoch & Samples kept &
+      Variable batching (\texttt{drop\_last=False}) &
+      Fixed batching (\texttt{drop\_last=True}) \\
+      \hline
+      1 & 410 & \(128 + 128 + 128 + \mathbf{26}\)
+              & \(128 + 128 + 128\); skip 26 \\
+      2 & 589 & \(128 + 128 + 128 + 128 + \mathbf{77}\)
+              & \(128 + 128 + 128 + 128\); skip 77 \\
+    \end{tabular}
+  \end{ruledtabular}
+\end{table*}
+
 
 \section{Conclusions and Future Work}
 

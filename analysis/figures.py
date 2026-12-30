@@ -2,7 +2,7 @@
 
     python analysis/figures.py [results/runs] [figures]
 
-fig1_rq1_savings     time saved per pipeline level: default vs fixed batch size
+fig1_rq1_savings     time saved per pipeline level for three InfoBatch configurations
 fig2_rq2_tradeoff    accuracy vs training time (CIFAR-10, L3)
 fig3_rq3_classes     CIFAR-10-LT: prune rate and accuracy change per class group
 fig4_epoch_timeline  per-epoch time at L3 (why the saving disappears)
@@ -77,24 +77,37 @@ def save(fig, out: Path, name: str):
 
 def fig1(runs, out):
     levels = ["L0", "L1", "L2", "L3"]
-    default = [saving(runs, f"cifar10_{L}_infobatch_r0.5_official_e40", f"cifar10_{L}_full_e40") for L in levels]
-    fixed = [saving(runs, f"cifar10_{L}_infobatch_r0.5_gpu_dl_e40",
-                    f"cifar10_{L}_full_dl_e40" if L == "L3" else f"cifar10_{L}_full_e40") for L in levels]
+    variants = [
+        ("official_e40", "CPU scores, variable batch", RED),
+        ("gpu_e40", "GPU scores, variable batch", BLUE),
+        ("gpu_dl_e40", "GPU scores, fixed batch", GREEN),
+    ]
     theo = 100 * (1 - mean(runs, "cifar10_L3_infobatch_r0.5_official_e40",
                            lambda r: r["sum"]["sample_fraction"])[0])
 
     fig, ax = plt.subplots(figsize=(W1, 2.3))
-    x = np.arange(4)
-    b1 = ax.bar(x - 0.2, default, 0.4, color=RED, label="InfoBatch (official code)")
-    b2 = ax.bar(x + 0.2, fixed, 0.4, color=GREEN, label="+ fixed batch size")
-    ax.bar_label(b1, fmt="%.0f%%", fontsize=7, padding=1)
-    ax.bar_label(b2, fmt="%.0f%%", fontsize=7, padding=1)
-    ax.axhline(theo, ls="--", color="k", lw=0.8, label=f"Expected ({theo:.0f}% fewer samples)")
+    x = np.arange(len(levels))
+    series = []
+    for offset, (suffix, label, color) in zip((-0.30, 0, 0.30), variants):
+        values = []
+        for level in levels:
+            group = f"cifar10_{level}_infobatch_r0.5_{suffix}"
+            baseline = f"cifar10_{level}_full_e40"
+            if level == "L3" and suffix == "gpu_dl_e40":
+                baseline = "cifar10_L3_full_dl_e40"
+            values.append(saving(runs, group, baseline))
+        bars = ax.bar(x + offset, values, 0.27, color=color, label=label)
+        ax.bar_label(bars, fmt="%.1f", fontsize=6, padding=2)
+        series.append(bars)
+    reference = ax.axhline(theo, ls="--", color="k", lw=0.8, label=f"{theo:.0f}% fewer samples")
     ax.axhline(0, color="k", lw=0.6)
     ax.set_xticks(x, ["L0\nnaive", "L1\n+AMP", "L2\n+GPU data", "L3\n+compile"])
     ax.set_ylabel("Training time saved (%)")
     ax.set_ylim(-10, 48)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.45, -0.28), ncol=2, frameon=False)
+    cpu, gpu_variable, gpu_fixed = series
+    ax.legend(handles=[cpu, gpu_fixed, gpu_variable, reference], loc="upper center",
+              bbox_to_anchor=(0.5, -0.25), ncol=2, frameon=False, fontsize=7,
+              columnspacing=1, handlelength=1.5, handletextpad=0.5)
     save(fig, out, "fig1_rq1_savings")
 
 
@@ -191,27 +204,26 @@ def fig4(runs, out):
 
 def fig5(runs, out):
     sys.path.insert(0, str(Path(__file__).parent))
-    from footprint import GPT3_MWH, SCENARIOS, water_l
+    from footprint import GPT3_IT_MWH, project_us_footprint
 
-    pue, wue, ewif, ci = SCENARIOS["dc_US_avg"]
     cfgs = [("cifar10_L3_infobatch_r0.5_official_e40", "cifar10_L3_full_e40", "Official\ncode", RED),
-            ("cifar10_L3_infobatch_r0.5_gpu_dl_e40", "cifar10_L3_full_dl_e40", "Fixed\nbatch size", GREEN)]
+            ("cifar10_L3_infobatch_r0.5_gpu_dl_e40", "cifar10_L3_full_dl_e40", "GPU scores\n+ fixed batch", GREEN)]
     e = [saving(runs, g, b, energy_kj) for g, b, _, _ in cfgs]
-    kwh = [GPT3_MWH * 1e3 * v / 100 for v in e]
-    water = [water_l(k, pue, wue, ewif[1]) / 1e3 for k in kwh]
-    co2 = [k * pue * ci / 1e6 for k in kwh]
+    water, co2e = zip(*(project_us_footprint(pct / 100) for pct in e))
 
     fig, axes = plt.subplots(1, 2, figsize=(W1, 2.1), gridspec_kw={"wspace": 0.6})
     x = np.arange(2)
     colors = [c[3] for c in cfgs]
     b = axes[0].bar(x, e, 0.6, color=colors)
     axes[0].bar_label(b, fmt="%.0f%%", fontsize=7.5)
-    axes[0].set_ylabel("Energy saved (%)")
+    axes[0].set_ylabel("GPU energy saved (%)")
+    axes[0].set_title("Measured")
     axes[0].set_ylim(0, 45)
     b = axes[1].bar(x, water, 0.6, color=colors)
-    axes[1].bar_label(b, labels=[f"{w:,.0f} m³\n{c:.0f} t CO₂" for w, c in zip(water, co2)], fontsize=7)
+    axes[1].bar_label(b, labels=[f"{w:,.0f} m³\n{c:.0f} t CO₂e" for w, c in zip(water, co2e)], fontsize=7)
     axes[1].set_ylabel("Water saved (m³)")
-    axes[1].set_ylim(0, 2900)
+    axes[1].set_title(f"Projected\n({GPT3_IT_MWH:,.0f} MWh IT)")
+    axes[1].set_ylim(0, 2400)
     for ax in axes:
         ax.set_xticks(x, [c[2] for c in cfgs], fontsize=7.5)
     save(fig, out, "fig5_footprint")

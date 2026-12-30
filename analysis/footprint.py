@@ -19,8 +19,9 @@ Scenarios
 Carbon intensity (life-cycle, Ember 2025 yearly data, CC BY 4.0): Portugal 128 g/kWh,
 United States 384 g/kWh (used for all US sites); Ireland left out (no value collected).
 
-Projection: the relative saving applied to a large training run of 1287 MWh (GPT-3, Patterson
-et al. 2021, the energy Li et al. use) to show the scale. This assumes the saving carries
+Projection: Patterson et al. (2021), Table 4, estimate 1,287 MWh of facility energy for GPT-3
+training, including a PUE of 1.10. We divide by that PUE to obtain 1,170 MWh of IT energy before
+applying the relative saving and the U.S. data-centre factors. This assumes the saving carries
 over, which our CIFAR-scale experiments do not prove.
 
     python analysis/footprint.py [results/runs]
@@ -37,7 +38,7 @@ import numpy as np
 import pandas as pd
 
 KWH = 3.6e6  # J per kWh
-GPT3_MWH = 1287.0
+GPT3_IT_MWH = 1287.0 / 1.10  # Undo the PUE in Patterson et al.'s facility-energy estimate.
 
 SCENARIOS = {
     #              PUE   WUE    EWIF (lo, mid, hi)              gCO2/kWh
@@ -50,6 +51,15 @@ SCENARIOS = {
 
 def water_l(kwh, pue, wue, ewif):
     return kwh * (wue + pue * ewif)
+
+
+def project_us_footprint(savings_fraction: float) -> tuple[float, float]:
+    """Return projected water and CO2e savings in m³ and metric tonnes."""
+    pue, wue, ewif, carbon_intensity = SCENARIOS["dc_US_avg"]
+    saved_it_kwh = GPT3_IT_MWH * 1000 * savings_fraction
+    water_m3 = water_l(saved_it_kwh, pue, wue, ewif[1]) / 1000
+    co2e_t = saved_it_kwh * pue * carbon_intensity / 1e6
+    return water_m3, co2e_t
 
 
 def load_runs(root: Path) -> pd.DataFrame:
@@ -120,10 +130,9 @@ def main():
             row[f"{s}_water_saved_mL"] = water_l(saved_kwh, pue, wue, ewif[1]) * 1e3
             if ci is not None:
                 row[f"{s}_co2_saved_g"] = saved_kwh * pue * ci
-        frac = saved_kwh / b.energy_kwh
-        lo = water_l(GPT3_MWH * 1e3 * frac, 1.17, 0.55, 3.142) / 1e3
-        row["proj_GPT3scale_US_water_saved_m3"] = lo
-        row["proj_GPT3scale_US_co2_saved_t"] = GPT3_MWH * 1e3 * frac * 1.17 * 384 / 1e6
+        water_m3, co2e_t = project_us_footprint(saved_kwh / b.energy_kwh)
+        row["proj_GPT3scale_US_water_saved_m3"] = water_m3
+        row["proj_GPT3scale_US_co2_saved_t"] = co2e_t
         out.append(row)
     res = pd.DataFrame(out).set_index("group")
 
