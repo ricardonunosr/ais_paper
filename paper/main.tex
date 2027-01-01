@@ -19,13 +19,30 @@
 \date{\today}
 
 \begin{abstract}
+Dynamic data pruning reduces the number of training samples processed per epoch, promising lower compute, energy, and environmental cost without hurting accuracy. We evaluate InfoBatch across four cumulative PyTorch pipeline optimization levels (L0--L3) on CIFAR-10 and long-tailed CIFAR-10-LT, measuring real CUDA-synchronized wall-clock time, NVML-integrated GPU energy, GPU utilization, and per-class accuracy. At prune ratio $r=0.5$ (35.7\% fewer samples), the official CPU-score variable-batch implementation saves only 22.0\% time at L0, 6.0\% at L1, 6.2\% at L2, and is 5.5\% slower at L3. Separating two causes---per-step host synchronization and variable tail-batch shapes triggering cuDNN autotuning---our sync-free, fixed-shape implementation recovers 35.5\% time and 36.2\% energy savings at L3. On balanced CIFAR-10, InfoBatch at $r=0.5$ matches random pruning and fewer-epoch training within noise, while on CIFAR-10-LT standard InfoBatch implicitly rebalances by pruning frequent classes far more than rare ones; a class-aware variant flattens prune rates but lowers rare-class accuracy relative to standard InfoBatch.
 \end{abstract}
 
 \maketitle
 
 \section{Introduction}
 
+Training modern neural networks carries substantial computational, energy, and environmental costs, motivating methods that train on fewer samples per epoch. Dynamic data pruning algorithms such as InfoBatch select and drop ``well-learned'' samples on the fly while rescaling gradients or losses to preserve convergence. However, pruning papers commonly report \emph{theoretical} savings---the fraction of samples skipped---as a proxy for real wall-clock time and energy reductions. In practice, modern GPU training pipelines rely on asynchronous execution, mixed precision, memory layouts, and compilation (\texttt{torch.compile}); extra CPU bookkeeping, host-device synchronization, or changing tensor shapes can erase theoretical gains.
+
+This paper investigates whether saving samples truly saves time and energy, who bears the accuracy cost under class imbalance, and whether a simple class-aware modification improves fairness. Specifically, we address four research questions:
+\begin{itemize}
+  \item \textbf{RQ1 (Systems efficiency):} How much of InfoBatch's theoretical sample saving becomes real wall-clock, GPU-time, and energy savings, and how does this depend on training-pipeline optimization? Our headline metric is speedup efficiency, defined as real time saving divided by theoretical sample saving.
+  \item \textbf{RQ2 (Accuracy--time trade-off):} On balanced CIFAR-10, how does InfoBatch compare across prune ratios $r \in \{0.3, 0.5, 0.7\}$ against budget-matched random pruning and training for fewer epochs?
+  \item \textbf{RQ3 (Who pays):} On long-tailed CIFAR-10-LT, which classes are pruned by InfoBatch, and how does pruning affect frequent, medium, rare, and worst-class accuracy?
+  \item \textbf{RQ4 (Class-aware pruning):} Does replacing InfoBatch's global mean loss threshold with a per-class mean loss threshold produce fairer prune rates and improve rare- or worst-class accuracy?
+\end{itemize}
+
 \section{Background and Related Work}
+
+Data pruning reduces training cost by discarding redundant or easy examples. Static pruning selects a fixed subset before training, whereas \emph{dynamic} pruning updates the kept subset during training based on per-sample difficulty signals such as loss. InfoBatch~\cite{qin2024infobatch} keeps all samples above the current mean loss and randomly drops a fraction $r$ of below-average-loss samples during pruning epochs (while $\text{epoch} \le \text{epochs}\cdot\delta$), applying Expectation Rescaling to the kept easy samples and annealing on full data for the remaining epochs.
+
+On the systems side, real throughput depends on keeping the GPU saturated. Mixed precision (AMP bf16) and \texttt{channels\_last} (NHWC) memory layouts accelerate convolution kernels~\cite{pytorch_amp,micikevicius2018mixed,pytorch_channels_last}, while \texttt{torch.compile} fuses operations to lower kernel-launch and memory overhead~\cite{ansel2024pytorch}. When a pruning algorithm executes scoring logic on the CPU, synchronizes with the host every step, or passes variable batch sizes into cuDNN with benchmarking enabled, these pipeline bottlenecks can negate sample savings.
+
+Because compute time and idle power affect total electricity use, translating GPU energy savings into broader environmental metrics also depends on data-center efficiency and grid carbon intensity. We follow the water and carbon accounting framework of Li et al.~\cite{li2023making} and anchor our illustrative large-scale extrapolation to the GPT-3 training energy estimate of Patterson et al.~\cite{patterson2021carbon}, noting that such projections assume relative savings transfer across scales.
 
 \section{Methodology}
 
@@ -60,61 +77,80 @@ The third dimension to change in the pipeline is ``Host Syncs'': points where th
 
 Lastly, we have the ``Compile'' dimension (L3 only), which captures the forward and backward graphs of the network and fuses many small operations into fewer, more efficient GPU kernels, reducing kernel launches and memory traffic~\cite{ansel2024pytorch}.
 
-Regarding the methods for testing dynamic pruning we have the following:
+We train a CIFAR ResNet-18 for 40 epochs with batch size 128, SGD with OneCycle learning rate (\texttt{max\_lr=0.05}, \texttt{pct\_start=0.3}), weight decay $5\times 10^{-4}$, and label smoothing $0.1$, on CIFAR-10 (3 seeds) and CIFAR-10-LT with imbalance factor 100 (5 seeds, 12,406 training images ranging from 50 to 5,000 per class). Pruning is active while $\text{epoch} \le \text{epochs}\cdot\delta$ ($\delta = 0.875$), annealing on full data for the final 4 epochs; fixed batch shape uses \texttt{drop\_last=True} and variable uses \texttt{drop\_last=False}. Regarding the methods for testing dynamic pruning we have the following:
 \begin{itemize}
   \item \texttt{full}: full data (baseline)
-  \item \texttt{infobatch}: faithful port of the official algorithm.
-    We tested \(r \in \{0.3, 0.5, 0.7\}\) on CIFAR-10, with \(\delta = 0.875\).
-    Here, \(r\) controls the fraction of below-average-loss samples dropped during a pruning epoch.
-  \item \texttt{random}: random dynamic pruning, prune fraction matched to InfoBatch's number of samples
-  \item \texttt{full with fewer epochs}: training for fewer epochs to match the InfoBatch number of samples
+  \item \texttt{infobatch}: faithful port of the official algorithm (scores on CPU with per-step host sync), alongside a sync-free GPU-score variant (\texttt{gpu}). We tested $r \in \{0.3, 0.5, 0.7\}$ on CIFAR-10, with $\delta = 0.875$. Here, $r$ controls the fraction of below-average-loss samples dropped during a pruning epoch.
+  \item \texttt{random}: random dynamic pruning, prune fraction matched to InfoBatch's number of samples at $r=0.5$
+  \item \texttt{full with fewer epochs}: training for fewer epochs (approximately 26 epochs) to match InfoBatch's sample budget at $r=0.5$
   \item \texttt{classaware}: A variant of InfoBatch tested on CIFAR-10-LT that uses the mean loss per class instead of the global mean loss.
 \end{itemize}
 
-For each run we collected some metrics that are the essential part
-of the work. These metrics were taken per epoch on each level of optimization and method.
+For each run we collected metrics that are an essential part of the work (per-epoch training metrics for \texttt{full} and InfoBatch variants across L0--L3, and L3 fixed-shape runs for RQ2, RQ3, and RQ4):
 \begin{itemize}
   \item Samples forwarded (theoretical cost), steps
-  \item Train wall-clock (CUDA-synchronized), eval time, pruning/planning overhead, data-wait time
-  \item GPU energy (NVML power readings sampled at 10 Hz), SM clock, temperature
+  \item Train wall-clock (CUDA-synchronized, excluding planning, evaluation, and preheat), eval time, pruning/planning overhead, data-wait time
+  \item GPU energy (integrated from NVML power readings sampled at $\sim 10\text{ Hz}$ inside the training loop), SM clock, temperature
   \item Test top-1, per-class accuracy, worst-class accuracy
   \item Per-sample prune counts and final per-sample loss (for complexity analysis)
 \end{itemize}
 
-These tests were done on a laptop with an NVIDIA RTX PRO 1000 Blackwell Laptop GPU
-with 8GB of VRAM running under WSL2. For reliability purposes we made sure that the laptop plugged in, Windows power mode "Best Performance",
-During the development there was an issue with using this kind of compute platform, mainly because
-of built-in firmware of the laptops. We would start training and after ~2 epochs
-we would hit the thermal limit and Windows would underclock the GPU. To have a fairer
-comparison we capped the clock speed at 1800MHz to never reach the thermal limit.
+These tests were done on a laptop with an NVIDIA RTX PRO 1000 Blackwell Generation Laptop GPU
+with 8~GB of VRAM running under WSL2 (driver 597.32, PyTorch 2.11.0+cu128, CUDA 12.8). For reliability purposes we made sure the laptop was plugged in with the Windows power plan set to ``Balanced''.
+During development there was an issue with this kind of compute platform, mainly because
+of built-in laptop firmware: we would start training and after $\sim 2$ epochs
+we would hit the thermal limit and the GPU would underclock. To have a more consistent
+comparison we locked the GPU clock to 1800~MHz (\texttt{nvidia-smi --lock-gpu-clocks=1800,1800}; observed 1785--1787~MHz SM clock, without disabling thermal protection).
 
 \section{Results and Discussion}
-Starting by answering the RQ1, and we have a therotical limit associated with the percentage
-of samples that were pruned, at r=0.5 training processed about 36\% fewer samples. With 36\% fewer samples in theory we should have
-36\% less computations translating to 36\% saving in Training Time and 36\% of less energy spent for training.
-Figure 1 demonstrates that the assumption does not hold in every optimization level when using Info Batch official code (CPU Scores, variable batch).
-This is due to mainly variability in batches, because InfoBatch will keep a different
-number of samples per epoch, this number could be not divisible from the number of batch, use the Table 2 for an example. 
-This is why we see a greater increase when adding fixed batching. Also there is some performance to be gain when
-moving the score code to be on GPU side so there is no need for the GPU to wait on CPU Python code to be finished.
-We can also see in Figure 4 that using fixed batch size brings a much more consistent timer per epoch when comparing with the
-Original Code of InfoBatch. Regarding footprint in Figure 5, we can also again that the Oficial Code in terms of Energy and Water does 
-not reach the therotical limit but when using the fixed batch size version we reach it. Fixed batch version save an extra 557m3 and 59t of CO2, about 45\% more savings.
-These are hypotethical projections for 1,287 MWh Training Run(estimate training of GPT3, REFERENCE MISSING) in a U.S-avarege data center.
-For a day-to-day comparison this savings for GPT3 training would be for water 1.1 million bottles (500mL) and 1 year of electricity for 15 households.
 
-Regarding RQ2 we got a bit of a surprise, looking at Figure 2 we can see that Info Batch with r=0.5
-took ~255s with an accuracy ~93.68\%, but when comparing against our simpler baseline random pruning, it got the same 
-results in the test accuracy. This result should be taken with a caution because its only a dataset, but implies that not always
-we can get better results than simpler methods.
+Starting by answering RQ1, we have a theoretical limit associated with the percentage
+of samples that were pruned: at $r=0.5$, training processed 64.3\% of samples, giving a 35.7\% theoretical reduction. With 35.7\% fewer samples in theory, we might expect
+35.7\% fewer computations translating into 35.7\% savings in training time and energy.
+Figure~\ref{fig:rq1} demonstrates that this assumption does not hold across every optimization level when using InfoBatch's official code (CPU scores, variable batch): savings are 22.0\% at L0 (efficiency 0.61), 6.0\% at L1 (0.17), 6.2\% at L2 (0.17), and $-5.5\%$ (slower) at L3. In contrast, sync-free GPU-score variable batching achieves 23.6\% (0.66), 12.8\% (0.36), 11.6\% (0.32), and 8.8\% (0.25), while fixed batching achieves $\approx 36\%$ across all levels (35.5\% at L3, efficiency 0.99; setting \texttt{cudnn.benchmark=False} recovers 32.7\% at L3).
 
-For our novel RQ4 and RQ3, in Figure 3 we can see that the number of samples
-per class pruned is a linear relationship with the density of that class. In this research question we would like to remove
-classes mantaining the class distributions, in hoping it would balance more the accuracy in all the classes. 
-Suprisngly comparing our Class-aware Info Batch version against Original we still did not achieve this. 
-This might be because in our Class-aware version we are removing more samples of the less frequent classes and the "Expectation Rescaling" does not
-compensate enough for the lack of the samples of the minority classes.
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig1_rq1_savings.pdf}
+  \caption{\label{fig:rq1}Training time saved relative to full-data training at $r=0.5$ across optimization levels L0--L3 for official InfoBatch (CPU scores, variable batch), sync-free GPU-score variable batch, and GPU-score fixed batch. Dashed line marks the 35.7\% theoretical sample reduction.}
+\end{figure}
 
+This gap reflects two separable mechanisms in Figure~\ref{fig:rq1}: per-step CPU score computation and host synchronization cost roughly 14 percentage points, while variable batch shapes (where the kept sample count is not divisible by the batch size, see Table~\ref{tab:batching-example}) cost roughly 27 points at L3 as unseen tail shapes trigger $\sim 4\text{ s}$ cuDNN autotuning when benchmark mode is active.
+Moving score computation to the GPU avoids waiting on CPU code between steps, and fixed batching removes tail-shape churn.
+In Figure~\ref{fig:timeline}, fixed batching gives smooth per-epoch times tracking active samples (decreasing from 7.1~s to 5.3~s, with an expected jump to $\sim 9.7\text{ s}$ during annealing epochs 36--39), while official InfoBatch stays near full-data time ($\sim 10\text{ s}$ per epoch) with one $\sim 20\text{ s}$ autotune spike at epoch 14 ($\sim 2\%$ of total runtime).
+At L3, GPU utilization averages $\sim 97\%$ for full and fixed-shape runs versus $\sim 74\%$ for GPU-variable and $\sim 65\%$ for official; because the GPU idles at low power during syncs and autotuning, energy and time diverge (official saves 24.9\% energy while running 5.5\% slower; GPU-variable saves 27.7\% energy and 8.8\% time; fixed saves 36.2\% energy and 35.5\% time).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig4_epoch_timeline.pdf}
+  \caption{\label{fig:timeline}Per-epoch training time at L3 (seed 0) for full data, official InfoBatch, and GPU-score fixed batching.}
+\end{figure}
+
+Regarding footprint in Figure~\ref{fig:footprint}, official InfoBatch does not reach the theoretical savings limit in energy or water, whereas fixed batching reaches $\approx 36\%$. Fixed batching saves an extra 557~$\text{m}^3$ of water and 59~t of $\text{CO}_2\text{e}$ (about 45\% more savings) over the official default in a hypothetical projection for a GPT-3-scale run (1,287~MWh facility energy~\cite{patterson2021carbon}, adjusted to 1,170~MWh IT energy before applying U.S.-average data-center assumptions and 384~$\text{gCO}_2\text{e/kWh}$~\cite{ember2025}). For an illustrative day-to-day comparison (consumptive water and emissions only), 557~$\text{m}^3$ is roughly 1.1 million 500~mL bottles and 59~t $\text{CO}_2\text{e}$ is roughly 15 U.S.\ household-years of electricity (EIA $\approx 10{,}500\text{ kWh/yr}$).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig5_footprint.pdf}
+  \caption{\label{fig:footprint}Measured GPU energy saved (\%) and projected water ($\text{m}^3$) and $\text{CO}_2\text{e}$ (t) savings extrapolated to a hypothetical 1,170~MWh IT-energy GPT-3-scale run.}
+\end{figure}
+
+Regarding RQ2, we got a bit of a surprise: looking at Figure~\ref{fig:tradeoff}, InfoBatch with $r=0.5$
+took $\sim 255\text{ s}$ with an accuracy of $93.68\% \pm 0.13\%$, but when compared against our simpler baseline, random pruning, it achieved essentially the same test accuracy ($93.63\% \pm 0.22\%$ in $\sim 256\text{ s}$, alongside fewer epochs at $93.69\% \pm 0.19\%$ in $\sim 259\text{ s}$; $r=0.3$ reaches $94.03\% \pm 0.26\%$ in $313\text{ s}$ vs.\ full $94.10\% \pm 0.19\%$ in $396\text{ s}$, and $r=0.7$ drops to $93.23\% \pm 0.16\%$ in $200\text{ s}$). This result should be taken with caution because it covers only one dataset and 3 seeds, so differences within noise imply that dynamic pruning does not always beat simpler baselines.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig2_rq2_tradeoff.pdf}
+  \caption{\label{fig:tradeoff}Test accuracy versus training time on balanced CIFAR-10 at L3 (fixed batch, 3 seeds) for full data, InfoBatch ($r \in \{0.3, 0.5, 0.7\}$), random pruning, and fewer epochs.}
+\end{figure}
+
+For RQ3 and RQ4 on CIFAR-10-LT, Figure~\ref{fig:classes} (grouped into frequent, medium, and rare classes) shows a monotone decrease in prune rate as class frequency decreases rather than a linear relationship. We tested class-aware pruning hoping to preserve class distributions and balance accuracy across classes.
+Surprisingly, comparing our class-aware InfoBatch variant against standard InfoBatch still did not achieve better accuracy balance: class-aware prunes rare classes much more heavily (29.2\% on the rarest class vs.\ 3.8\% for standard InfoBatch) and rare-class accuracy drops from 47.79\% to 46.86\% (overall 70.82\% vs.\ 71.21\%, worst class 38.7\% vs.\ 39.3\%), though it still beats random (45.31\% rare, 36.8\% worst) and fewer epochs (45.29\% rare, 37.4% worst). Meanwhile, standard InfoBatch implicitly rebalances by pruning frequent classes more (44.8--45.8\% head vs.\ 3.8--11.9\% tail), reaching +1.1~pt over full data (46.68\%) on rare classes while losing $\sim 1.5\text{ pt}$ on medium classes (72.37\% vs.\ 73.89\%). One hypothesis is that Expectation Rescaling does not compensate enough for fewer minority-class samples, which remains to be tested directly.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig3_rq3_classes.pdf}
+  \caption{\label{fig:classes}CIFAR-10-LT (L3, fixed batch, 5 seeds): (a) samples skipped per class group (Frequent, Medium, Rare) and (b) accuracy relative to full-data training per group.}
+\end{figure}
 
 \begin{table*}[t]
   \caption{Example of variable and fixed batching with a batch size of 128.
@@ -134,27 +170,23 @@ compensate enough for the lack of the samples of the minority classes.
   \end{ruledtabular}
 \end{table*}
 
+\section{Limitations and Ethics}
+
+Our experiments are conducted on a single laptop-class GPU (NVIDIA RTX PRO 1000 Blackwell, 8~GB VRAM) under WSL2 with clocks locked at 1800~MHz; while this ensures consistent comparisons, absolute speedups and autotuning costs may differ on data-center GPUs or native Linux. Energy figures come from integrating $\sim 10\text{ Hz}$ NVML power samples (the cumulative energy counter was implausible under WSL2) and cover only GPU training, excluding planning, evaluation, host CPU, and memory power. Furthermore, each regime uses a single small vision dataset (CIFAR-10 or CIFAR-10-LT) with one architecture (ResNet-18) and 3--5 seeds, so conclusions about random pruning parity and class-aware behavior may not generalize to larger models or other modalities. Finally, the GPT-3-scale water and carbon numbers are hypothetical extrapolations assuming relative savings transfer across scales, and our day-to-day comparisons are purely illustrative.
+
+From an ethical standpoint, reporting only theoretical sample reductions can mislead practitioners about real energy and carbon savings, encouraging adoption of implementations that waste compute. Conversely, on long-tailed data, dynamic pruning redistributes accuracy across classes---even when overall accuracy changes little---so practitioners should evaluate rare- and worst-class impacts before deploying pruning in settings where minority groups matter.
+
+\paragraph*{AI Disclosure.}
+Generative AI tools were used during this project to assist with code generation, plotting/analysis scripts, and checking for factual or wording mistakes, while the core prose, experimental design, and interpretation of results were written and verified by the author.
 
 \section{Conclusions and Future Work}
 
-The main contributions of this paper are a clear measurement of how much real time,
- energy, and projected water/emissions savings dynamic data pruning achieves under 
- different pipeline optimizations. Although it is also shown that one should not 
- blindly apply these methods without awareness of the underlying mechanisms, as 
- running the official InfoBatch code across optimization levels fails to achieve 
- theoretical sample-reduction gains.
+The main contributions of this paper are a clear measurement of how much real time, energy, and projected water/emissions savings dynamic data pruning achieves under different pipeline optimizations. Although it is also shown that one should not blindly apply these methods without awareness of the underlying mechanisms, as running the official InfoBatch code across optimization levels fails to achieve theoretical sample-reduction gains.
 
-We also tested a class-aware variant of InfoBatch for long-tailed pruning. 
-Class-aware pruning lowered rare-class accuracy relative to standard InfoBatch; 
-one hypothesis is that fewer minority-class samples are kept and Expectation Rescaling 
-does not compensate enough, so future work could explore class-aware formulations that 
-preserve Expectation Rescaling per class.
+We also tested a class-aware variant of InfoBatch for long-tailed pruning. Class-aware pruning lowered rare-class accuracy relative to standard InfoBatch; one hypothesis is that fewer minority-class samples are kept and Expectation Rescaling does not compensate enough, so future work could explore class-aware formulations that preserve Expectation Rescaling per class.
 
-Another surprise was that random pruning and InfoBatch at $r=0.5$ achieve nearly 
-the same test accuracy on CIFAR-10, encouraging future work to check whether this 
-holds across additional datasets and architectures.
+Another surprise was that random pruning and InfoBatch at $r=0.5$ achieve nearly the same test accuracy on CIFAR-10, encouraging future work to check whether this holds across additional datasets and architectures.
 
-\nocite{*}
 \bibliography{bib}
 
 \end{document}
