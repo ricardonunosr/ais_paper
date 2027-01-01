@@ -102,6 +102,8 @@ of built-in laptop firmware: we would start training and after $\sim 2$ epochs
 we would hit the thermal limit and the GPU would underclock. To have a more consistent
 comparison we locked the GPU clock to 1800~MHz (\texttt{nvidia-smi --lock-gpu-clocks=1800,1800}; observed 1785--1787~MHz SM clock, without disabling thermal protection).
 
+All code, experiment configurations, and plotting scripts required to reproduce our results are publicly available at \url{https://github.com/ricardonunosr/ais_paper}.
+
 \section{Results and Discussion}
 
 Starting by answering RQ1, we have a theoretical limit associated with the percentage
