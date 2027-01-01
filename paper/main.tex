@@ -101,6 +101,7 @@ We can also see in Figure 4 that using fixed batch size brings a much more consi
 Original Code of InfoBatch. Regarding footprint in Figure 5, we can also again that the Oficial Code in terms of Energy and Water does 
 not reach the therotical limit but when using the fixed batch size version we reach it. Fixed batch version save an extra 557m3 and 59t of CO2, about 45\% more savings.
 These are hypotethical projections for 1,287 MWh Training Run(estimate training of GPT3, REFERENCE MISSING) in a U.S-avarege data center.
+For a day-to-day comparison this savings for GPT3 training would be for water 1.1 million bottles (500mL) and 1 year of electricity for 15 households.
 
 Regarding RQ2 we got a bit of a surprise, looking at Figure 2 we can see that Info Batch with r=0.5
 took ~255s with an accuracy ~93.68\%, but when comparing against our simpler baseline random pruning, it got the same 
@@ -135,6 +136,23 @@ compensate enough for the lack of the samples of the minority classes.
 
 
 \section{Conclusions and Future Work}
+
+The main contributions of this paper are a clear measurement of how much real time,
+ energy, and projected water/emissions savings dynamic data pruning achieves under 
+ different pipeline optimizations. Although it is also shown that one should not 
+ blindly apply these methods without awareness of the underlying mechanisms, as 
+ running the official InfoBatch code across optimization levels fails to achieve 
+ theoretical sample-reduction gains.
+
+We also tested a class-aware variant of InfoBatch for long-tailed pruning. 
+Class-aware pruning lowered rare-class accuracy relative to standard InfoBatch; 
+one hypothesis is that fewer minority-class samples are kept and Expectation Rescaling 
+does not compensate enough, so future work could explore class-aware formulations that 
+preserve Expectation Rescaling per class.
+
+Another surprise was that random pruning and InfoBatch at $r=0.5$ achieve nearly 
+the same test accuracy on CIFAR-10, encouraging future work to check whether this 
+holds across additional datasets and architectures.
 
 \nocite{*}
 \bibliography{bib}
