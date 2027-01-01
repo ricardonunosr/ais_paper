@@ -2,7 +2,7 @@
 
 Real compute savings of dynamic data pruning (InfoBatch) under different training-pipeline
 optimization levels. Individual assignment for *Artificial Intelligence and Society*
-(M.IA, U.Porto, 2026/2027). See [PLAN.md](PLAN.md) for research questions and timeline.
+(M.IA, U.Porto, 2026/2027).
 
 ## Setup
 
